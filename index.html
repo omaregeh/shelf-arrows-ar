@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Shelf Arrows AR</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font-family:-apple-system,system-ui,sans-serif;overflow:hidden;touch-action:manipulation}
+  #view{position:fixed;inset:0;width:100%;height:100%}
+  video,#proc{display:none}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center;padding:24px;background:#111}
+  #start h1{margin:0;font-size:26px}
+  #start p{margin:0;max-width:340px;color:#bbb;line-height:1.4}
+  button{font:inherit;border:0;border-radius:14px;padding:14px 22px;font-size:18px;font-weight:600}
+  #go{background:#22c55e;color:#04210f}
+  #go:disabled{background:#444;color:#999}
+  #bar{position:fixed;left:0;right:0;bottom:0;display:none;gap:10px;justify-content:center;align-items:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.7))}
+  #bar button{background:rgba(255,255,255,.92);color:#111;min-width:64px}
+  #bar button.on{background:#22c55e;color:#04210f}
+  #status{position:fixed;top:calc(8px + env(safe-area-inset-top));left:10px;font-size:13px;background:rgba(0,0,0,.55);padding:5px 9px;border-radius:8px;display:none}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="proc"></canvas>
+<div id="status"></div>
+
+<div id="start">
+  <h1>Shelf Arrows AR</h1>
+  <p>Point your phone at an electronic shelf tag. Arrows will appear on the shelf, sliding in the direction you choose.</p>
+  <p id="loadmsg">Loading vision engine…</p>
+  <button id="go" disabled>Start camera</button>
+</div>
+
+<div id="bar">
+  <button id="left">◀</button>
+  <button id="right" class="on">▶</button>
+  <button id="dbg">Debug</button>
+</div>
+
+<script src="app.js"></script>
+<script async src="opencv.js" onload="cvLoaded()"></script>
+</body>
