@@ -7,3 +7,15 @@ A browser AR test: point a phone at an electronic (e-ink) shelf price tag and gr
 - **Debug** shows the detected screen outline (orange), rejected rectangles (red), and fps.
 
 Tips: hold the phone steady for a moment to lock on; walking blur hides the tags.
+
+## Find an item (Loblaws aisle 10 test)
+
+Tap **Find**, pick a product, and point the phone at the shelf. The app recognises the products on screen
+from their photos (`data/refs/`), looks up where you are and where the item is in `data/aisle10.json`, and shows:
+- which way to go (the shelf arrows turn that way) and how many shelves up or down,
+- a yellow outline on the product and a marker on its price tag once it's on screen.
+
+The map covers only the right-hand side of aisle 10 (snacks), back end near the end cap, mapped from one
+video on 2026-12-13. In the map, `row` 1 is the top shelf and `x` runs from 0 (left end) to 1 (right end).
+Recognition runs in a Web Worker (`rec-worker.js`, `recognizer.js`) so the arrows stay smooth.
+Prices marked `null` weren't readable in the video.

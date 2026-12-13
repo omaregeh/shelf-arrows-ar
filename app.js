@@ -19,6 +19,7 @@ let cv = null, running = false, debug = false;
 let dir = 1;
 try { if (localStorage.getItem('arrowDir') === '-1') dir = -1; } catch (e) {}
 let tags = [];                 // {c:[[x,y]x4], miss, age}
+let frameData = null;          // last processing frame, kept for the recognizer
 let lastT = performance.now(), fps = 0;
 
 // ---------- OpenCV loading (works with both builds of opencv.js) ----------
@@ -48,6 +49,12 @@ document.getElementById('dbg').onclick = (e) => {
   statusEl.style.display = debug ? 'block' : 'none';
 };
 setDir(dir);
+document.getElementById('find').onclick = () => {
+  if (FIND.target) { setTarget(null); return; }
+  if (!FIND.map) return;
+  document.getElementById('picker').style.display = 'flex';
+};
+document.getElementById('pickclose').onclick = () => { document.getElementById('picker').style.display = 'none'; };
 
 document.getElementById('go').onclick = async () => {
   try {
@@ -68,6 +75,158 @@ document.getElementById('go').onclick = async () => {
   running = true;
   requestAnimationFrame(loop);
 };
+
+// ---------- find an item (aisle map + product recognition) ----------
+// The map (data/aisle10.json) says where each product sits: row 1 = top shelf,
+// x = 0 (left end) .. 1 (right end) facing the shelf. A worker recognises the
+// products on screen from their photos; comparing what you see with where the
+// target is tells us which way to point.
+const FIND = {
+  map: null, worker: null, ready: false, refsLoaded: 0,
+  target: null,               // item from the map
+  busy: false, seq: 0, lastSent: 0, ms: 0,
+  seen: null,                 // {item, t} last recognised product (where you are)
+  found: null,                // {quad, t} target on screen (processing coords)
+  msgEl: document.getElementById('findmsg'),
+};
+const HERE_X = 0.05;          // closer than this (in aisle widths) counts as "here"
+
+async function loadFind() {
+  try {
+    FIND.map = await (await fetch('data/aisle10.json', { cache: 'no-cache' })).json();
+  } catch (e) { console.warn('no aisle map', e); return; }
+  buildPicker();
+  try {
+    FIND.worker = new Worker('rec-worker.js');
+  } catch (e) { console.warn('no worker', e); return; }
+  FIND.worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'ready') FIND.ready = true;
+    else if (m.type === 'refAdded') FIND.refsLoaded++;
+    else if (m.type === 'hits') onHits(m);
+  };
+  // decode the reference photos here and hand the pixels to the worker
+  const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
+  for (const it of FIND.map.items) {
+    const img = new Image(); img.src = it.ref;
+    try { await img.decode(); } catch (e) { continue; }
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    x.drawImage(img, 0, 0);
+    FIND.worker.postMessage({ type: 'ref', id: it.id, img: x.getImageData(0, 0, c.width, c.height) });
+  }
+}
+
+function buildPicker() {
+  const list = document.getElementById('picklist');
+  list.innerHTML = '';
+  const rows = {};
+  for (const it of FIND.map.items) (rows[it.row] = rows[it.row] || []).push(it);
+  for (const r of Object.keys(rows).sort()) {
+    const h = document.createElement('h3');
+    h.textContent = FIND.map.rows[r] || ('Shelf ' + r);
+    list.appendChild(h);
+    for (const it of rows[r]) {
+      const b = document.createElement('button');
+      b.className = 'item';
+      b.innerHTML = `<img src="${it.ref}" alt=""><span>${it.name}</span><em>${it.price || ''}</em>`;
+      b.onclick = () => setTarget(it);
+      list.appendChild(b);
+    }
+  }
+  document.getElementById('aislename').textContent = `${FIND.map.store} · Aisle ${FIND.map.aisle}`;
+}
+
+function setTarget(it) {
+  FIND.target = it; FIND.found = null;
+  document.getElementById('picker').style.display = 'none';
+  document.getElementById('find').classList.toggle('on', !!it);
+  document.getElementById('left').style.display = it ? 'none' : '';
+  document.getElementById('right').style.display = it ? 'none' : '';
+  FIND.msgEl.style.display = it ? 'block' : 'none';
+  if (it) say(`Looking for <b>${it.name}</b><br>Point at the products on the shelf`);
+}
+function say(html) { if (FIND.msgEl.innerHTML !== html) FIND.msgEl.innerHTML = html; }
+
+// send a frame to the worker whenever it is free
+function sendFrame(img, now) {
+  if (!FIND.worker || !FIND.ready || !FIND.target || FIND.busy) return;
+  if (now - FIND.lastSent < 120) return;
+  FIND.busy = true; FIND.lastSent = now;
+  FIND.worker.postMessage({ type: 'frame', seq: ++FIND.seq, img }, [img.data.buffer]);
+}
+
+function onHits(m) {
+  FIND.busy = false; FIND.ms = FIND.ms * 0.8 + m.ms * 0.2;
+  const now = performance.now();
+  const byId = (id) => FIND.map.items.find(i => i.id === id);
+  const t = FIND.target;
+  if (!t) return;
+  const tHit = m.hits.find(h => h.id === t.id);
+  if (tHit) FIND.found = { quad: tHit.quad, t: now };
+  const best = m.hits[0];
+  if (best) FIND.seen = { item: byId(best.id), t: now };
+}
+
+// which way to go, from the last product we recognised
+function guidance(now) {
+  const t = FIND.target;
+  if (FIND.found && now - FIND.found.t < 1200) {
+    say(`<b>${t.name}</b> is right here ✓` + (t.price ? `<br>${t.price}` : ''));
+    return { here: true };
+  }
+  const s = FIND.seen && now - FIND.seen.t < 2500 ? FIND.seen.item : null;
+  if (!s) { say(`Looking for <b>${t.name}</b><br>Point at the products on the shelf`); return null; }
+  const dx = t.x - s.x, dr = t.row - s.row;
+  const side = Math.abs(dx) < HERE_X ? '' : (dx > 0 ? 'right ➜' : '⬅ left');
+  const far = Math.abs(dx) < HERE_X ? '' : Math.abs(dx) < 0.15 ? 'a little ' : Math.abs(dx) < 0.4 ? '' : 'further ';
+  const shelves = dr === 0 ? 'on this shelf' : `${Math.abs(dr)} ${Math.abs(dr) > 1 ? 'shelves' : 'shelf'} ${dr > 0 ? 'down ⬇' : 'up ⬆'}`;
+  let line;
+  if (!side && dr === 0) line = 'Very close — look around here';
+  else if (!side) line = `Straight ${dr > 0 ? 'below ⬇' : 'above ⬆'} you, ${shelves}`;
+  else line = `Go ${far}${side}, ${shelves}`;
+  say(`<b>${t.name}</b><br>${line}<small>You're at: ${s.name}</small>`);
+  return { dir: Math.abs(dx) < HERE_X ? 0 : Math.sign(dx), dr };
+}
+
+function drawFound(ctx, q, now) {
+  const pulse = 0.5 + 0.5 * Math.sin(now / 180);
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = `rgba(255,214,0,${0.6 + 0.4 * pulse})`;
+  ctx.lineWidth = 6 + 4 * pulse;
+  ctx.shadowColor = '#ffd600'; ctx.shadowBlur = 18;
+  ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.stroke();
+  ctx.restore();
+}
+function drawTagHere(ctx, q, now) {
+  const bounce = 8 * Math.sin(now / 150);
+  const top = Math.min(...q.map(p => p[1])), cx = q.reduce((a, p) => a + p[0], 0) / 4;
+  const w = Math.max(...q.map(p => p[0])) - Math.min(...q.map(p => p[0]));
+  ctx.save();
+  ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 6; ctx.shadowColor = '#ffd600'; ctx.shadowBlur = 14;
+  ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.stroke();
+  const s = Math.max(18, w * 0.35), y = top - 12 - s + bounce;
+  ctx.fillStyle = '#ffd600'; ctx.beginPath();
+  ctx.moveTo(cx - s / 2, y); ctx.lineTo(cx + s / 2, y); ctx.lineTo(cx, y + s * 0.8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawUpDown(ctx, dr, W, H, now) {
+  if (!dr) return;
+  const s = Math.min(W, H) * 0.09, cx = W / 2, phase = (now / 600) % 1;
+  ctx.save();
+  for (let k = 0; k < 3; k++) {
+    const a = Math.max(0, 1 - Math.abs(((phase + k / 3) % 1) - 0.5) * 2);
+    const y = dr > 0 ? H * 0.70 + k * s * 0.7 : H * 0.30 - k * s * 0.7;
+    ctx.globalAlpha = 0.35 + 0.65 * a;
+    ctx.fillStyle = '#22e36b'; ctx.strokeStyle = 'rgba(0,40,10,.9)'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    const d = dr > 0 ? 1 : -1;
+    ctx.moveTo(cx - s, y); ctx.lineTo(cx, y + d * s * 0.6); ctx.lineTo(cx + s, y);
+    ctx.lineTo(cx + s, y - d * s * 0.3); ctx.lineTo(cx, y + d * s * 0.3); ctx.lineTo(cx - s, y - d * s * 0.3);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+}
 
 // ---------- geometry helpers ----------
 // Homography mapping 4 src points -> 4 dst points (solves the 8x8 system).
@@ -242,6 +401,7 @@ function loop(now) {
   const res = detect(gray);
   rgba.delete(); gray.delete();
   update(res.tags);
+  sendFrame(img, now);
 
   // map processing coords -> screen coords
   const k = (vw / pw) * sc;
@@ -249,19 +409,43 @@ function loop(now) {
 
   const t = now / 1000;
   let shown = 0;
+  let g = null, foundQ = null, hereTag = null;
+  if (FIND.target) {
+    g = guidance(now);
+    if (g && g.dir !== undefined && g.dir !== 0) dir = g.dir;
+    if (g && g.here && FIND.found) {
+      foundQ = FIND.found.quad.map(toView);
+      // the target's price tag: the nearest tag just below the product
+      const fx = foundQ.reduce((a, p) => a + p[0], 0) / 4;
+      const fyB = Math.max(...foundQ.map(p => p[1])), fyT = Math.min(...foundQ.map(p => p[1]));
+      let bestD = Infinity;
+      for (const tag of tags) {
+        if (tag.age < 2) continue;
+        const c = centroid(tag.c.map(toView));
+        if (c[1] < fyT + (fyB - fyT) * 0.5) continue;           // must be below the middle of the product
+        const d = Math.abs(c[0] - fx) + Math.max(0, c[1] - fyB) * 0.5;
+        if (d < bestD && d < W * 0.35) { bestD = d; hereTag = tag; }
+      }
+    }
+  }
   for (const tag of tags) {
     if (tag.age < 2) continue;               // need 2 sightings before showing (fewer false hits)
     const q = tag.c.map(toView);
     const Hm = homography(UNIT, q);
     if (!Hm) continue;
     const alpha = tag.miss === 0 ? 1 : Math.max(0, 1 - tag.miss / KEEP_FRAMES);
-    drawArrows(vctx, Hm, t, alpha);
+    if (FIND.target) {
+      if (tag === hereTag) drawTagHere(vctx, q, now);
+      else if (g && g.dir) drawArrows(vctx, Hm, t, alpha * (g.here ? 0.3 : 1));
+    } else drawArrows(vctx, Hm, t, alpha);
     shown++;
     if (debug) {
       vctx.strokeStyle = '#ffb000'; vctx.lineWidth = 3; vctx.beginPath();
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
     }
   }
+  if (foundQ) drawFound(vctx, foundQ, now);
+  if (g && !g.here && g.dr) drawUpDown(vctx, g.dr, W, Hh, now);
   if (debug) {
     vctx.strokeStyle = 'rgba(255,60,60,.7)'; vctx.lineWidth = 1;
     for (const r of res.rejected) {
@@ -269,6 +453,8 @@ function loop(now) {
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
     }
     const dt = now - lastT; lastT = now; fps = fps * 0.9 + (1000 / Math.max(1, dt)) * 0.1;
-    statusEl.textContent = `tags: ${shown}  candidates: ${res.tags.length}/${res.tags.length + res.rejected.length}  ${fps.toFixed(0)} fps  cam ${vw}×${vh}`;
+    statusEl.textContent = `find: ${FIND.ready ? FIND.refsLoaded + ' photos, ' + FIND.ms.toFixed(0) + ' ms' : 'loading'}  tags: ${shown}  candidates: ${res.tags.length}/${res.tags.length + res.rejected.length}  ${fps.toFixed(0)} fps  cam ${vw}×${vh}`;
   }
 }
+
+loadFind();

@@ -1,0 +1,262 @@
+{
+ "aisle": "10",
+ "store": "Loblaws",
+ "note": "Right-hand side of aisle 10 (snacks), back end near the end cap. Mapped from one video on 2026-12-13; x is 0 (left end) to 1 (right end) facing the shelf; row 1 = top shelf.",
+ "rows": {
+  "1": "top shelf",
+  "2": "2nd shelf",
+  "3": "3rd shelf",
+  "4": "4th shelf",
+  "5": "bottom shelf"
+ },
+ "items": [
+  {
+   "id": "onion-rings",
+   "name": "Golden Fluff Onion Rings",
+   "price": null,
+   "row": 1,
+   "x": 0.116,
+   "ref": "data/refs/onion-rings.jpg"
+  },
+  {
+   "id": "potato-stix",
+   "name": "Golden Fluff Potato Stix",
+   "price": "$6.49",
+   "row": 1,
+   "x": 0.191,
+   "ref": "data/refs/potato-stix.jpg"
+  },
+  {
+   "id": "snowflakes-green",
+   "name": "Snow Flakes (green bag)",
+   "price": "$8",
+   "row": 1,
+   "x": 0.338,
+   "ref": "data/refs/snowflakes-green.jpg"
+  },
+  {
+   "id": "snowflakes-falafel",
+   "name": "Snow Flakes Falafel",
+   "price": "$7",
+   "row": 1,
+   "x": 0.485,
+   "ref": "data/refs/snowflakes-falafel.jpg"
+  },
+  {
+   "id": "snowflakes-bbq",
+   "name": "Snow Flakes BBQ",
+   "price": "$7",
+   "row": 1,
+   "x": 0.55,
+   "ref": "data/refs/snowflakes-bbq.jpg"
+  },
+  {
+   "id": "snakpak-bbq",
+   "name": "Snak Pak BBQ (orange)",
+   "price": "$1.29",
+   "row": 1,
+   "x": 0.674,
+   "ref": "data/refs/snakpak-bbq.jpg"
+  },
+  {
+   "id": "snakpak-green",
+   "name": "Snak Pak (green)",
+   "price": "$7.49",
+   "row": 1,
+   "x": 0.959,
+   "ref": "data/refs/snakpak-green.jpg"
+  },
+  {
+   "id": "popcorn-original",
+   "name": "Shufra Popcorn Original",
+   "price": "$5.99",
+   "row": 2,
+   "x": 0.0,
+   "ref": "data/refs/popcorn-original.jpg"
+  },
+  {
+   "id": "popcorn-light",
+   "name": "Shufra Popcorn Light",
+   "price": "$5.99",
+   "row": 2,
+   "x": 0.065,
+   "ref": "data/refs/popcorn-light.jpg"
+  },
+  {
+   "id": "noshkes-pizza",
+   "name": "Nosh Kes Pizza",
+   "price": "$0.79",
+   "row": 2,
+   "x": 0.17,
+   "ref": "data/refs/noshkes-pizza.jpg"
+  },
+  {
+   "id": "noshkes-green",
+   "name": "Nosh Kes (green bag)",
+   "price": "$0.79",
+   "row": 2,
+   "x": 0.255,
+   "ref": "data/refs/noshkes-green.jpg"
+  },
+  {
+   "id": "noshukes",
+   "name": "Noshukes (red bags, white box)",
+   "price": "$0.79",
+   "row": 2,
+   "x": 0.378,
+   "ref": "data/refs/noshukes.jpg"
+  },
+  {
+   "id": "noshkes-falafel",
+   "name": "Nosh Kes Falafel",
+   "price": "$0.79",
+   "row": 2,
+   "x": 0.485,
+   "ref": "data/refs/noshkes-falafel.jpg"
+  },
+  {
+   "id": "noshkes-100cal",
+   "name": "Nosh Kes 100-calorie 10-pack",
+   "price": "$5.99",
+   "row": 2,
+   "x": 0.601,
+   "ref": "data/refs/noshkes-100cal.jpg"
+  },
+  {
+   "id": "carnaby",
+   "name": "Carnaby Birthday Party",
+   "price": null,
+   "row": 2,
+   "x": 0.699,
+   "ref": "data/refs/carnaby.jpg"
+  },
+  {
+   "id": "bissli-pizza",
+   "name": "Bissli Pizza",
+   "price": "2 for $4",
+   "row": 2,
+   "x": 0.788,
+   "ref": "data/refs/bissli-pizza.jpg"
+  },
+  {
+   "id": "veggie-chips",
+   "name": "Veggie chips (green bag)",
+   "price": null,
+   "row": 3,
+   "x": 0.025,
+   "ref": "data/refs/veggie-chips.jpg"
+  },
+  {
+   "id": "honey-dijon",
+   "name": "Honey Dijon chips",
+   "price": "$5.49",
+   "row": 3,
+   "x": 0.071,
+   "ref": "data/refs/honey-dijon.jpg"
+  },
+  {
+   "id": "bissli-grill",
+   "name": "Bissli (purple bag)",
+   "price": "2 for $4",
+   "row": 3,
+   "x": 0.246,
+   "ref": "data/refs/bissli-grill.jpg"
+  },
+  {
+   "id": "bissli-smokey",
+   "name": "Bissli Smokey",
+   "price": "2 for $4",
+   "row": 3,
+   "x": 0.42,
+   "ref": "data/refs/bissli-smokey.jpg"
+  },
+  {
+   "id": "bissli-bbq",
+   "name": "Bissli BBQ",
+   "price": "2 for $4",
+   "row": 3,
+   "x": 0.642,
+   "ref": "data/refs/bissli-bbq.jpg"
+  },
+  {
+   "id": "bissli-onion",
+   "name": "Bissli Onion",
+   "price": "2 for $4",
+   "row": 3,
+   "x": 0.886,
+   "ref": "data/refs/bissli-onion.jpg"
+  },
+  {
+   "id": "bissli-falafel",
+   "name": "Bissli Falafel",
+   "price": "2 for $4",
+   "row": 3,
+   "x": 1.0,
+   "ref": "data/refs/bissli-falafel.jpg"
+  },
+  {
+   "id": "tacoroo",
+   "name": "Gefen Tacoroo",
+   "price": "$8.99",
+   "row": 4,
+   "x": 0.063,
+   "ref": "data/refs/tacoroo.jpg"
+  },
+  {
+   "id": "bamba-nougat",
+   "name": "Bamba with hazelnut filling",
+   "price": "$2.79",
+   "row": 4,
+   "x": 0.186,
+   "ref": "data/refs/bamba-nougat.jpg"
+  },
+  {
+   "id": "bamba-100g",
+   "name": "Bamba Peanut Butter Puffs (100 g)",
+   "price": "$3.99",
+   "row": 4,
+   "x": 0.474,
+   "ref": "data/refs/bamba-100g.jpg"
+  },
+  {
+   "id": "snackshots-bbq",
+   "name": "SnackShots BBQ Family Pack",
+   "price": null,
+   "row": 5,
+   "x": 0.131,
+   "ref": "data/refs/snackshots-bbq.jpg"
+  },
+  {
+   "id": "snackshots-pizza",
+   "name": "SnackShots Pizza Family Pack",
+   "price": "$7.29",
+   "row": 5,
+   "x": 0.27,
+   "ref": "data/refs/snackshots-pizza.jpg"
+  },
+  {
+   "id": "bissli-bbq-family",
+   "name": "Bissli BBQ Family Pack",
+   "price": "$14.99",
+   "row": 5,
+   "x": 0.459,
+   "ref": "data/refs/bissli-bbq-family.jpg"
+  },
+  {
+   "id": "bissli-falafel-family",
+   "name": "Bissli Falafel Family Pack",
+   "price": "$14.99",
+   "row": 5,
+   "x": 0.635,
+   "ref": "data/refs/bissli-falafel-family.jpg"
+  },
+  {
+   "id": "bamba-8pack",
+   "name": "Bamba 8-pack",
+   "price": "$8.49",
+   "row": 5,
+   "x": 0.81,
+   "ref": "data/refs/bamba-8pack.jpg"
+  }
+ ]
+}
