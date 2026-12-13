@@ -17,5 +17,5 @@ from their photos (`data/refs/`), looks up where you are and where the item is i
 
 The map covers only the right-hand side of aisle 10 (snacks), back end near the end cap, mapped from one
 video on 2026-12-13. In the map, `row` 1 is the top shelf and `x` runs from 0 (left end) to 1 (right end).
-Recognition runs in a Web Worker (`rec-worker.js`, `recognizer.js`) so the arrows stay smooth.
+Recognition (`recognizer.js`) runs on the page a few times a second; the product photos load the first time you search.
 Prices marked `null` weren't readable in the video.

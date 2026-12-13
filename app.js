@@ -1,6 +1,10 @@
 // Shelf Arrows AR — finds electronic shelf tag screens in the camera feed
 // and draws sliding chevron arrows along the shelf, anchored to each tag.
 'use strict';
+window.addEventListener('error', (e) => {
+  const m = document.getElementById('loadmsg');
+  if (m && document.getElementById('start').style.display !== 'none') m.textContent = 'Error: ' + (e.message || 'a file failed to load') + ' — try reloading.';
+});
 
 const PROC_W = 480;            // width the vision runs at (smaller = faster)
 const SMOOTH = 0.45;           // 0..1, lower = steadier but laggier arrows
@@ -49,12 +53,14 @@ document.getElementById('dbg').onclick = (e) => {
   statusEl.style.display = debug ? 'block' : 'none';
 };
 setDir(dir);
-document.getElementById('find').onclick = () => {
+const findBtn = document.getElementById('find');
+if (findBtn) findBtn.onclick = () => {
   if (FIND.target) { setTarget(null); return; }
   if (!FIND.map) return;
   document.getElementById('picker').style.display = 'flex';
 };
-document.getElementById('pickclose').onclick = () => { document.getElementById('picker').style.display = 'none'; };
+const pc = document.getElementById('pickclose');
+if (pc) pc.onclick = () => { document.getElementById('picker').style.display = 'none'; };
 
 document.getElementById('go').onclick = async () => {
   try {
@@ -78,13 +84,13 @@ document.getElementById('go').onclick = async () => {
 
 // ---------- find an item (aisle map + product recognition) ----------
 // The map (data/aisle10.json) says where each product sits: row 1 = top shelf,
-// x = 0 (left end) .. 1 (right end) facing the shelf. A worker recognises the
+// x = 0 (left end) .. 1 (right end) facing the shelf. The page recognises the
 // products on screen from their photos; comparing what you see with where the
 // target is tells us which way to point.
 const FIND = {
-  map: null, worker: null, ready: false, refsLoaded: 0,
+  map: null, rec: null, loading: false, ready: false, refsLoaded: 0,
   target: null,               // item from the map
-  busy: false, seq: 0, lastSent: 0, ms: 0,
+  lastSent: 0, ms: 0,
   seen: null,                 // {item, t} last recognised product (where you are)
   found: null,                // {quad, t} target on screen (processing coords)
   msgEl: document.getElementById('findmsg'),
@@ -96,24 +102,23 @@ async function loadFind() {
     FIND.map = await (await fetch('data/aisle10.json', { cache: 'no-cache' })).json();
   } catch (e) { console.warn('no aisle map', e); return; }
   buildPicker();
-  try {
-    FIND.worker = new Worker('rec-worker.js');
-  } catch (e) { console.warn('no worker', e); return; }
-  FIND.worker.onmessage = (e) => {
-    const m = e.data;
-    if (m.type === 'ready') FIND.ready = true;
-    else if (m.type === 'refAdded') FIND.refsLoaded++;
-    else if (m.type === 'hits') onHits(m);
-  };
-  // decode the reference photos here and hand the pixels to the worker
+}
+
+// Recognition runs on the page itself (one copy of OpenCV; two copies can run
+// an iPhone out of memory). The product photos load the first time you search.
+async function loadRefs() {
+  if (FIND.rec || FIND.loading || !cv || !FIND.map) return;
+  FIND.loading = true;
+  FIND.rec = createRecognizer(cv);
   const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
   for (const it of FIND.map.items) {
     const img = new Image(); img.src = it.ref;
     try { await img.decode(); } catch (e) { continue; }
     c.width = img.naturalWidth; c.height = img.naturalHeight;
     x.drawImage(img, 0, 0);
-    FIND.worker.postMessage({ type: 'ref', id: it.id, img: x.getImageData(0, 0, c.width, c.height) });
+    try { FIND.rec.addReference(it.id, x.getImageData(0, 0, c.width, c.height)); FIND.refsLoaded++; } catch (e) { console.warn(it.id, e); }
   }
+  FIND.ready = true; FIND.loading = false;
 }
 
 function buildPicker() {
@@ -143,20 +148,22 @@ function setTarget(it) {
   document.getElementById('left').style.display = it ? 'none' : '';
   document.getElementById('right').style.display = it ? 'none' : '';
   FIND.msgEl.style.display = it ? 'block' : 'none';
-  if (it) say(`Looking for <b>${it.name}</b><br>Point at the products on the shelf`);
+  if (it) { say(`Looking for <b>${it.name}</b><br>Point at the products on the shelf`); loadRefs(); }
 }
 function say(html) { if (FIND.msgEl.innerHTML !== html) FIND.msgEl.innerHTML = html; }
 
-// send a frame to the worker whenever it is free
-function sendFrame(img, now) {
-  if (!FIND.worker || !FIND.ready || !FIND.target || FIND.busy) return;
-  if (now - FIND.lastSent < 120) return;
-  FIND.busy = true; FIND.lastSent = now;
-  FIND.worker.postMessage({ type: 'frame', seq: ++FIND.seq, img }, [img.data.buffer]);
+// look for products every few hundred ms while searching
+function recognise(gray, now) {
+  if (!FIND.ready || !FIND.target || now - FIND.lastSent < 350) return;
+  FIND.lastSent = now;
+  const t0 = performance.now();
+  let hits = [];
+  try { hits = FIND.rec.find(gray); } catch (e) { console.warn(e); }
+  onHits({ hits, ms: performance.now() - t0 });
 }
 
 function onHits(m) {
-  FIND.busy = false; FIND.ms = FIND.ms * 0.8 + m.ms * 0.2;
+  FIND.ms = FIND.ms * 0.8 + m.ms * 0.2;
   const now = performance.now();
   const byId = (id) => FIND.map.items.find(i => i.id === id);
   const t = FIND.target;
@@ -399,9 +406,9 @@ function loop(now) {
   const rgba = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
   const res = detect(gray);
+  recognise(gray, now);
   rgba.delete(); gray.delete();
   update(res.tags);
-  sendFrame(img, now);
 
   // map processing coords -> screen coords
   const k = (vw / pw) * sc;

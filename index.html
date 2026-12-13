@@ -60,6 +60,7 @@
   <button id="dbg">Debug</button>
 </div>
 
-<script src="app.js"></script>
-<script async src="opencv.js" onload="cvLoaded()"></script>
+<script src="recognizer.js?v=3"></script>
+<script src="app.js?v=3"></script>
+<script async src="opencv.js" onload="cvLoaded()" onerror="document.getElementById('loadmsg').textContent='Could not download the vision engine. Check your connection and reload.'"></script>
 </body>
