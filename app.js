@@ -8,7 +8,7 @@ window.addEventListener('error', (e) => {
 
 const PROC_W = 720;            // width the tag detector runs at (small e-ink tags need the detail)
 const REC_W = 480;             // width the product recogniser runs at
-const SMOOTH = 0.45;           // 0..1, lower = steadier but laggier arrows
+const SMOOTH = 0.6;            // 0..1, lower = steadier but laggier arrows
 const KEEP_FRAMES = 8;         // keep a tag this many frames after losing it
 const ARROW_SPEED = 0.6;       // tag-widths per second
 
@@ -67,7 +67,7 @@ document.getElementById('go').onclick = async () => {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: +(Q.get('w') || 1280) }, height: { ideal: +(Q.get('h') || 720) } }
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: +(Q.get('w') || 1920) }, height: { ideal: +(Q.get('h') || 1080) } }
     });
     cam.srcObject = stream;
     await cam.play();
@@ -294,6 +294,55 @@ function detect(rgba, gray) {
   return tagDet.detect(rgba, gray, PASS_SETS[passFlip]);
 }
 
+// ---------- price reading (pricereader.js) ----------
+// Each tracked tag is read a few times from the full-resolution camera frame; a price counts once
+// the same reading comes up twice. A box that never gives a price, even up close, isn't a tag.
+const READS_PER_FRAME = 2, REREAD_MS = 1500, NOT_TAG_TRIES = 10, NOT_TAG_MIN_W = 70;
+let priceReader = null, digitsJson = null;
+const rcan = document.createElement('canvas'), rctx = rcan.getContext('2d', { willReadFrequently: true });
+fetch('data/digits.json').then(r => r.json()).then(j => { digitsJson = j; }).catch(e => console.warn('digits', e));
+
+function readPrices(now) {
+  if (!digitsJson) return;
+  if (!priceReader) priceReader = createPriceReader(cv, digitsJson);
+  const vw = cam.videoWidth, k = vw / PROC_W;
+  const due = tags.filter(t => t.miss === 0 && (!t.price ? now - (t.lastRead || 0) > 120 : now - t.lastRead > REREAD_MS))
+    .sort((a, b) => (!!a.price - !!b.price) || (a.lastRead || 0) - (b.lastRead || 0))
+    .slice(0, READS_PER_FRAME);
+  for (const t of due) {
+    t.lastRead = now;
+    const q = t.raw.map(([x, y]) => [x * k, y * k]);       // this frame's detection, not the smoothed box
+    const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
+    const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+    const bx = Math.max(0, Math.floor(Math.min(...xs) - 0.1 * w)), by = Math.max(0, Math.floor(Math.min(...ys) - 0.1 * h));
+    const bw = Math.min(cam.videoWidth - bx, Math.ceil(w * 1.2)), bh = Math.min(cam.videoHeight - by, Math.ceil(h * 1.2));
+    if (bw < 8 || bh < 4) continue;
+    const s = Math.min(1, 480 / bw);                       // keep the read crop small
+    const cw = Math.round(bw * s), ch = Math.round(bh * s);
+    if (rcan.width !== cw || rcan.height !== ch) { rcan.width = cw; rcan.height = ch; }
+    rctx.drawImage(cam, bx, by, bw, bh, 0, 0, cw, ch);
+    const m = cv.matFromImageData(rctx.getImageData(0, 0, cw, ch));
+    let r = null;
+    try { r = priceReader.read(m, q.map(([x, y]) => [(x - bx) * s, (y - by) * s])); } catch (e) { console.warn(e); }
+    m.delete();
+    t.tries = (t.tries || 0) + 1;
+    t.wv = w;
+    if (r) {
+      t.votes = t.votes || {};
+      // ".99" and "3.99" are the same tag with the first digit cut off: count it for the longer one
+      let key = r.price;
+      const longer = Object.keys(t.votes).find(k => k.length > key.length && k.endsWith(key));
+      if (longer) key = longer;
+      for (const k of Object.keys(t.votes)) if (key.length > k.length && key.endsWith(k)) { t.votes[key] = (t.votes[key] || 0) + t.votes[k]; delete t.votes[k]; }
+      t.votes[key] = (t.votes[key] || 0) + 1;
+      const ranked = Object.entries(t.votes).sort((a, b) => b[1] - a[1]);
+      const [p1, n1] = ranked[0], n2 = ranked[1] ? ranked[1][1] : 0;
+      if (n1 >= 2 && n1 >= 2 * n2) t.price = p1;
+    }
+    t.notTag = !t.votes && t.tries >= NOT_TAG_TRIES && w >= NOT_TAG_MIN_W;
+  }
+}
+
 // ---------- tracking: match detections to known tags and smooth ----------
 function update(dets) {
   const used = new Set();
@@ -304,7 +353,9 @@ function update(dets) {
     if (best >= 0) {
       used.add(best);
       const d = dets[best];
+      if (bd > PROC_W * 0.08) { t.votes = null; t.price = null; t.tries = 0; t.notTag = false; }   // jumped: probably another tag
       t.c = t.c.map((p, k) => [p[0] + SMOOTH * (d[k][0] - p[0]), p[1] + SMOOTH * (d[k][1] - p[1])]);
+      t.raw = d;
       t.miss = 0; t.age++;
     } else t.miss++;
   }
@@ -312,7 +363,7 @@ function update(dets) {
   // merge tags that drifted onto the same spot (keep the fresher one)
   tags.sort((a, b) => a.miss - b.miss || b.age - a.age);
   tags = tags.filter((t, i) => !tags.slice(0, i).some(o => dist(centroid(o.c), centroid(t.c)) < PROC_W * 0.12));
-  dets.forEach((d, i) => { if (!used.has(i)) tags.push({ c: d.map(p => p.slice()), miss: 0, age: 1 }); });
+  dets.forEach((d, i) => { if (!used.has(i)) tags.push({ c: d.map(p => p.slice()), raw: d, miss: 0, age: 1 }); });
 }
 
 // ---------- drawing ----------
@@ -370,6 +421,7 @@ function loop(now) {
   recognise(gray, now);
   rgba.delete(); gray.delete();
   update(res.tags);
+  readPrices(now);
 
   // map processing coords -> screen coords
   const k = (vw / pw) * sc;
@@ -398,6 +450,13 @@ function loop(now) {
   }
   for (const tag of tags) {
     if (tag.age < 2) continue;               // need 2 sightings before showing (fewer false hits)
+    if (tag.notTag) {                        // never gave a price even up close: packaging, not a tag
+      if (debug) {
+        const q = tag.c.map(toView); vctx.strokeStyle = 'rgba(160,160,160,.8)'; vctx.lineWidth = 2; vctx.beginPath();
+        q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
+      }
+      continue;
+    }
     const q = tag.c.map(toView);
     const Hm = homography(UNIT, q);
     if (!Hm) continue;
@@ -408,8 +467,13 @@ function loop(now) {
     } else drawArrows(vctx, Hm, t, alpha);
     shown++;
     if (debug) {
-      vctx.strokeStyle = '#ffb000'; vctx.lineWidth = 3; vctx.beginPath();
+      vctx.strokeStyle = tag.price ? '#22e36b' : '#ffb000'; vctx.lineWidth = 3; vctx.beginPath();
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
+      const label = tag.price ? (tag.price.includes('/') ? tag.price : '$' + tag.price) : (tag.votes ? Object.keys(tag.votes).join(' ') + '?' : 'reading…');
+      const lx = Math.min(...q.map(p => p[0])), ly = Math.min(...q.map(p => p[1])) - 8;
+      vctx.font = `bold ${Math.round(16 * Math.min(2, window.devicePixelRatio || 1))}px system-ui, sans-serif`;
+      vctx.lineWidth = 4; vctx.strokeStyle = 'rgba(0,0,0,.8)'; vctx.strokeText(label, lx, ly);
+      vctx.fillStyle = tag.price ? '#7dffad' : '#ffd27a'; vctx.fillText(label, lx, ly);
     }
   }
   if (foundQ) drawFound(vctx, foundQ, now);
@@ -421,7 +485,7 @@ function loop(now) {
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
     }
     const dt = now - lastT; lastT = now; fps = fps * 0.9 + (1000 / Math.max(1, dt)) * 0.1;
-    statusEl.textContent = `find: ${FIND.ready ? FIND.refsLoaded + ' photos, ' + FIND.ms.toFixed(0) + ' ms' : 'loading'}  tags: ${shown}  candidates: ${res.tags.length}/${res.tags.length + res.rejected.length}  ${fps.toFixed(0)} fps  cam ${vw}×${vh}`;
+    statusEl.textContent = `find: ${FIND.ready ? FIND.refsLoaded + ' photos, ' + FIND.ms.toFixed(0) + ' ms' : 'loading'}  tags: ${shown} (priced ${tags.filter(t => t.price).length})  candidates: ${res.tags.length}/${res.tags.length + res.rejected.length}  ${fps.toFixed(0)} fps  cam ${vw}×${vh}`;
   }
 }
 

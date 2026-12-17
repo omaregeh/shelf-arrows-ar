@@ -56,7 +56,7 @@
         if (left + right < 1) continue;
         const aspect = (top + bot) / (left + right);
         const tilt = Math.abs(Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0])) * 180 / Math.PI;
-        if (aspect < 1.3 || aspect > 4 || tilt > 35 || top < MIN_W) continue;
+        if (aspect < 1.3 || aspect > 4 || tilt > 35 || top < MIN_W || top > 0.4 * W) continue;   // tags are small in the frame
         if (q.some(([x, y]) => x < 3 || y < 3 || x > W - 4 || y > H - 4)) continue;
         if (area < 0.75 * quadArea(q)) continue;
         out.push({ q, area });

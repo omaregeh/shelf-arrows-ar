@@ -19,3 +19,15 @@ The map covers only the right-hand side of aisle 10 (snacks), back end near the 
 video on 2026-12-13. In the map, `row` 1 is the top shelf and `x` runs from 0 (left end) to 1 (right end).
 Recognition (`recognizer.js`) runs on the page a few times a second; the product photos load the first time you search.
 Prices marked `null` weren't readable in the video.
+
+## Tag detection and price reading
+
+- `tagdetect.js` finds e-ink tags: four candidate passes (two edge maps, two "bright patch" maps) at 720 px,
+  split over two frames, convex-hull fitting for rounded corners, then a "does it look like a tag" check
+  (grey and light, several separate dark marks, grey/white surroundings).
+- `pricereader.js` reads the big price ("5.99", ".79", "14.99", "2/$4") from the full-resolution camera frame.
+  Glyphs are matched against `data/digits.json` (digit pictures from several bold fonts at many blur levels).
+  It only answers when every glyph matches well, so packaging text gives no reading rather than a wrong one.
+- In the app, each tag is read a few times; a price counts once the same reading comes up twice.
+  A box that never gives a price even up close (packaging text) stops getting arrows.
+- Debug mode: green box + price = read; orange = still reading; grey = decided it isn't a tag.
