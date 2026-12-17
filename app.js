@@ -182,8 +182,55 @@ function onHits(m) {
 }
 
 // which way to go, from the last product we recognised
+// the map tag that belongs to an item: same shelf, nearest along it
+function targetTag(it) {
+  if (!LOC.loc || !LOC.loc.rows[it.row]) return null;
+  let best = null;
+  for (const m of LOC.loc.rows[it.row]) if (!best || Math.abs(m.x - it.x) < Math.abs(best.x - it.x)) best = m;
+  return best;
+}
+function shelfName(r) { return (FIND.map && FIND.map.rows[r]) || ('shelf ' + r); }
+
 function guidance(now) {
   const t = FIND.target;
+  // 1) from the price tags in view
+  const known = knownTags();
+  if (known.length) {
+    const tt = targetTag(t);
+    const hit = tt && known.find(k => k.exact && k.id.key === tt.key);
+    if (hit) {
+      LOC.last = { row: hit.row, x: hit.x, name: hit.id.name, price: hit.id.price || hit.tag.price, t: now };
+      say(`<b>${t.name}</b> is right here ✓` + (t.price ? `<br>${t.price}` : '') + `<small>its price tag is marked</small>`);
+      return { here: true, hereTrack: hit.tag };
+    }
+    // the known tag nearest the middle of the screen is "where you are"
+    const mid = [PROC_W / 2, proc.height / 2];
+    const withX = known.filter(k => k.x !== null), pool = withX.length ? withX : known;
+    const k = pool.reduce((a, b) => dist(centroid(b.tag.c), mid) < dist(centroid(a.tag.c), mid) ? b : a);
+    LOC.last = k.exact ? { row: k.row, x: k.x, name: k.id.name, price: k.id.price || k.tag.price, t: now }
+                       : { row: k.row, x: k.x, name: null, price: k.tag.price, t: now };
+  }
+  if (LOC.last && now - LOC.last.t < 3000) {
+    const s = LOC.last, tt = targetTag(t);
+    const dr = t.row - s.row;
+    if (s.x === null) {                                     // we know the shelf, not yet where along it
+      const shelves = dr === 0 ? 'It\'s on this shelf' : `Go ${Math.abs(dr)} ${Math.abs(dr) > 1 ? 'shelves' : 'shelf'} ${dr > 0 ? 'down ⬇' : 'up ⬆'}`;
+      say(`<b>${t.name}</b><br>${shelves}<br>Slowly move along it so I can see more price tags<small>You're at: ${shelfName(s.row)}</small>`);
+      return { dir: 0, dr };
+    }
+    const dx = (tt ? tt.x : t.x) - s.x;     // compare tag with tag: same ruler
+    const side = Math.abs(dx) < HERE_X ? '' : (dx > 0 ? 'right ➜' : '⬅ left');
+    const far = Math.abs(dx) < HERE_X ? '' : Math.abs(dx) < 0.15 ? 'a little ' : Math.abs(dx) < 0.4 ? '' : 'further ';
+    const shelves = dr === 0 ? 'on this shelf' : `${Math.abs(dr)} ${Math.abs(dr) > 1 ? 'shelves' : 'shelf'} ${dr > 0 ? 'down ⬇' : 'up ⬆'}`;
+    let line;
+    if (!side && dr === 0) line = 'Very close — look at the tags around here';
+    else if (!side) line = `Straight ${dr > 0 ? 'below ⬇' : 'above ⬆'} you, ${shelves}`;
+    else line = `Go ${far}${side}, ${shelves}`;
+    const at = `${s.price.includes('/') ? s.price : '$' + s.price} tag` + (s.name ? ` (${s.name})` : '') + `, ${shelfName(s.row)}`;
+    say(`<b>${t.name}</b><br>${line}<small>You're at: ${at}</small>`);
+    return { dir: Math.abs(dx) < HERE_X ? 0 : Math.sign(dx), dr };
+  }
+  // 2) fall back to recognising product photos
   if (FIND.found && now - FIND.found.t < 1200) {
     say(`<b>${t.name}</b> is right here ✓` + (t.price ? `<br>${t.price}` : ''));
     return { here: true };
@@ -309,7 +356,9 @@ function readPrices(now) {
   const due = tags.filter(t => t.miss === 0 && (!t.price ? now - (t.lastRead || 0) > 120 : now - t.lastRead > REREAD_MS))
     .sort((a, b) => (!!a.price - !!b.price) || (a.lastRead || 0) - (b.lastRead || 0))
     .slice(0, READS_PER_FRAME);
+  const t0 = performance.now();
   for (const t of due) {
+    if (performance.now() - t0 > 20) break;               // keep the camera smooth: at most ~20 ms of reading a frame
     t.lastRead = now;
     const q = t.raw.map(([x, y]) => [x * k, y * k]);       // this frame's detection, not the smoothed box
     const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
@@ -343,6 +392,36 @@ function readPrices(now) {
   }
 }
 
+// ---------- where am I? (localize.js: matches the prices in view against the aisle's tag map) ----------
+let nextTagId = 0;
+const LOC = { loc: null, lastRun: 0, last: null };     // last: {row, x, name, price, t} newest known spot
+fetch('data/aisle10-tags.json', { cache: 'no-cache' }).then(r => r.json())
+  .then(j => { LOC.loc = createLocalizer(j); }).catch(e => console.warn('tag map', e));
+
+function localize(now) {
+  if (!LOC.loc || now - LOC.lastRun < 100) return;
+  LOC.lastRun = now;
+  const obs = tags.filter(t => t.price && !t.notTag && t.miss <= 2).map(t => {
+    const c = centroid(t.c), ys = t.c.map(p => p[1]);
+    return { id: t.id, price: t.price, cx: c[0], cy: c[1], h: Math.max(...ys) - Math.min(...ys) };
+  });
+  LOC.loc.observe(obs, PROC_W);
+}
+// a visible tag we're fairly sure about: {tag, id: map entry}
+function knownTags() {
+  if (!LOC.loc) return [];
+  const out = [];
+  for (const t of tags) {
+    if (!t.price || t.miss > 2) continue;
+    const id = LOC.loc.identity(t.id);
+    if (!id || id.weight < 1) continue;
+    if (id.share >= 0.6) out.push({ tag: t, id, exact: true, row: id.row, x: id.x });
+    else if (id.rowShare >= 0.8 && id.xStd <= 0.15) out.push({ tag: t, id, exact: false, row: id.topRow, x: id.xMean });
+    else if (id.rowShare >= 0.8) out.push({ tag: t, id, exact: false, row: id.topRow, x: null });   // shelf known, spot not yet
+  }
+  return out;
+}
+
 // ---------- tracking: match detections to known tags and smooth ----------
 function update(dets) {
   const used = new Set();
@@ -353,7 +432,10 @@ function update(dets) {
     if (best >= 0) {
       used.add(best);
       const d = dets[best];
-      if (bd > PROC_W * 0.08) { t.votes = null; t.price = null; t.tries = 0; t.notTag = false; }   // jumped: probably another tag
+      if (bd > PROC_W * 0.08) {                              // jumped: probably another tag, start over
+        t.votes = null; t.price = null; t.tries = 0; t.notTag = false;
+        if (LOC.loc) LOC.loc.forget(t.id); t.id = ++nextTagId;
+      }
       t.c = t.c.map((p, k) => [p[0] + SMOOTH * (d[k][0] - p[0]), p[1] + SMOOTH * (d[k][1] - p[1])]);
       t.raw = d;
       t.miss = 0; t.age++;
@@ -363,7 +445,7 @@ function update(dets) {
   // merge tags that drifted onto the same spot (keep the fresher one)
   tags.sort((a, b) => a.miss - b.miss || b.age - a.age);
   tags = tags.filter((t, i) => !tags.slice(0, i).some(o => dist(centroid(o.c), centroid(t.c)) < PROC_W * 0.12));
-  dets.forEach((d, i) => { if (!used.has(i)) tags.push({ c: d.map(p => p.slice()), raw: d, miss: 0, age: 1 }); });
+  dets.forEach((d, i) => { if (!used.has(i)) tags.push({ id: ++nextTagId, c: d.map(p => p.slice()), raw: d, miss: 0, age: 1 }); });
 }
 
 // ---------- drawing ----------
@@ -418,10 +500,11 @@ function loop(now) {
   const rgba = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
   const res = detect(rgba, gray);
-  recognise(gray, now);
+  if (!(LOC.last && now - LOC.last.t < 2000)) recognise(gray, now);   // photos only when the tags can't tell us
   rgba.delete(); gray.delete();
   update(res.tags);
   readPrices(now);
+  localize(now);
 
   // map processing coords -> screen coords
   const k = (vw / pw) * sc;
@@ -433,7 +516,8 @@ function loop(now) {
   if (FIND.target) {
     g = guidance(now);
     if (g && g.dir !== undefined && g.dir !== 0) dir = g.dir;
-    if (g && g.here && FIND.found) {
+    if (g && g.hereTrack) hereTag = g.hereTrack;
+    else if (g && g.here && FIND.found) {
       foundQ = FIND.found.quad.map(toView);
       // the target's price tag: the nearest tag just below the product
       const fx = foundQ.reduce((a, p) => a + p[0], 0) / 4;
@@ -469,7 +553,9 @@ function loop(now) {
     if (debug) {
       vctx.strokeStyle = tag.price ? '#22e36b' : '#ffb000'; vctx.lineWidth = 3; vctx.beginPath();
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
-      const label = tag.price ? (tag.price.includes('/') ? tag.price : '$' + tag.price) : (tag.votes ? Object.keys(tag.votes).join(' ') + '?' : 'reading…');
+      let label = tag.price ? (tag.price.includes('/') ? tag.price : '$' + tag.price) : (tag.votes ? Object.keys(tag.votes).join(' ') + '?' : 'reading…');
+      const idn = tag.price && LOC.loc ? LOC.loc.identity(tag.id) : null;
+      if (idn) label += `  s${idn.row}#${idn.idx + 1} ${Math.round(idn.share * 100)}%`;
       const lx = Math.min(...q.map(p => p[0])), ly = Math.min(...q.map(p => p[1])) - 8;
       vctx.font = `bold ${Math.round(16 * Math.min(2, window.devicePixelRatio || 1))}px system-ui, sans-serif`;
       vctx.lineWidth = 4; vctx.strokeStyle = 'rgba(0,0,0,.8)'; vctx.strokeText(label, lx, ly);

@@ -10,7 +10,8 @@
 'use strict';
 
 (function (root) {
-  function createPriceReader(cv, digits) {
+  function createPriceReader(cv, digits, opts = {}) {
+    const MORPH = opts.morph || 'combo';
     const GW = digits.w, GH = digits.h, N = GW * GH;
     const raw = typeof atob === 'function'
       ? Uint8Array.from(atob(digits.data), c => c.charCodeAt(0))
@@ -28,7 +29,10 @@
     const warped = new cv.Mat(), grayS = new cv.Mat(), big = new cv.Mat(), padded = new cv.Mat();
     const inv = new cv.Mat(), th = new cv.Mat(), labels = new cv.Mat(), stats = new cv.Mat(), cents = new cv.Mat();
     const patchM = new cv.Mat(), small = new cv.Mat();
-    const k3 = cv.Mat.ones(3, 3, cv.CV_8U);
+    const k3 = cv.Mat.ones(3, 3, cv.CV_8U), k5 = cv.Mat.ones(5, 5, cv.CV_8U);
+    const kV = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(1, 61)), kH = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(91, 1));
+    const lineM = new cv.Mat(), bhM = new cv.Mat();
+    const kBH = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31, 31));   // rectangle: OpenCV runs it as fast 1-D passes
 
     function feat(gm, box) {                              // glyph box -> normalised GWxGH vector
       const [x, y, w, h] = box, W = gm.cols, H = gm.rows;
@@ -88,10 +92,25 @@
       return best;
     }
 
-    function readOne(gm, H, W) {
+    function readOne(gm, H, W, method) {
       const bs = Math.max(15, Math.floor(H / 3) | 1);
-      cv.adaptiveThreshold(gm, th, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, bs, 12);
-      cv.erode(th, th, k3);
+      if (method === 'blackhat') {
+        // black-hat = closing - image: lights up thin dark strokes and ignores big brightness steps
+        // (grey screen inside a white holder), which fool a plain local-mean threshold
+        cv.morphologyEx(gm, bhM, cv.MORPH_BLACKHAT, kBH);
+        const t = cv.threshold(bhM, th, 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU);
+        if (t < 18) cv.threshold(bhM, th, 18, 255, cv.THRESH_BINARY);
+        cv.erode(th, th, k3);
+      } else cv.adaptiveThreshold(gm, th, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, bs, 12);
+      if (method === 'blackhat') { /* already eroded */ }
+      else if (MORPH === 'erode3' || MORPH === 'combo') cv.erode(th, th, k3);
+      else if (MORPH === 'open5') cv.morphologyEx(th, th, cv.MORPH_OPEN, k5);
+      else if (MORPH === 'open5e') { cv.morphologyEx(th, th, cv.MORPH_OPEN, k5); cv.erode(th, th, k3); }
+      else if (MORPH === 'lines') {                        // cut long thin edge lines (screen border) away from the print
+        cv.morphologyEx(th, lineM, cv.MORPH_OPEN, kV); cv.subtract(th, lineM, th);
+        cv.morphologyEx(th, lineM, cv.MORPH_OPEN, kH); cv.subtract(th, lineM, th);
+        cv.erode(th, th, k3);
+      }
       const n = cv.connectedComponentsWithStats(th, labels, stats, cents, 8, cv.CV_32S);
       const sd = stats.data32S, comps = [];
       for (let i = 1; i < n; i++) {
@@ -141,23 +160,35 @@
       const H = padded.rows, W = padded.cols;
       cv.bitwise_not(padded, inv);
       let best = null;
-      for (const gm of [padded, inv]) {                     // dark print on light, then light print on dark
-        const r = readOne(gm, H, W);
-        if (!r || r.minS < 0.68 || r.minM < 0.1) continue;
-        let p = null;
-        if (/^\d{0,3}\.\d\d$/.test(r.txt)) p = r.txt;
-        else if (/^\d\/\d{1,2}$/.test(r.txt)) p = r.txt.replace('/', '/$');
-        if (p && /^[1.\/$]+$/.test(p)) p = null;           // a row of bars (barcode, shelf wires) reads as 1111
-        if (p && (!best || r.minS > best.score)) best = { price: p, score: r.minS };
+      const methods = MORPH === 'combo' ? ['mean', 'blackhat'] : [MORPH === 'blackhat' ? 'blackhat' : 'mean'];
+      const cands = [];
+      for (const method of methods) {                      // two ways to cut out the print; the 2nd only if needed
+        if (method === 'blackhat' && cands.some(c => c.price[0] !== '.')) break;
+        for (const gm of [padded, inv]) {                  // dark print on light, then light print on dark
+          const r = readOne(gm, H, W, method);
+          if (!r || r.minS < 0.68 || r.minM < 0.1) continue;
+          let p = null;
+          if (/^\d{0,3}\.\d\d$/.test(r.txt)) p = r.txt;
+          else if (/^\d\/\d{1,2}$/.test(r.txt)) p = r.txt.replace('/', '/$');
+          if (p && /^[1.\/$]+$/.test(p)) p = null;         // a row of bars (barcode, shelf wires) reads as 1111
+          if (p) cands.push({ price: p, score: r.minS });
+        }
       }
+      // a reading that is another one with a digit missing at the front (".99" vs "3.99") loses to the longer one
+      const full = cands.filter(c => !cands.some(o => o.price.length > c.price.length && o.price.endsWith(c.price)));
+      for (const c of full) if (!best || c.score > best.score) best = c;
       return best;
     }
     // tight box first; if that gives nothing, a slightly larger box (catches multi-buy tags cut at the edge)
     function read(rgba, quad) {
       const r = readQuad(rgba, quad);
-      if (r) return r;
+      if (r && r.price[0] !== '.') return r;
+      // nothing, or a price starting with "." (could be a real ".79", or a "3.99" whose 3 got lost):
+      // look again with a slightly larger box and keep the longer reading
       const cx = quad.reduce((a, p) => a + p[0], 0) / 4, cy = quad.reduce((a, p) => a + p[1], 0) / 4;
-      return readQuad(rgba, quad.map(([x, y]) => [cx + (x - cx) * 1.2, cy + (y - cy) * 1.1]));
+      const r2 = readQuad(rgba, quad.map(([x, y]) => [cx + (x - cx) * 1.2, cy + (y - cy) * 1.1]));
+      if (r && r2 && r2.price.length > r.price.length && r2.price.endsWith(r.price)) return r2;
+      return r || r2;
     }
     return { read };
   }

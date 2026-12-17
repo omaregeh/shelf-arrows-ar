@@ -31,3 +31,16 @@ Prices marked `null` weren't readable in the video.
 - In the app, each tag is read a few times; a price counts once the same reading comes up twice.
   A box that never gives a price even up close (packaging text) stops getting arrows.
 - Debug mode: green box + price = read; orange = still reading; grey = decided it isn't a tag.
+
+## Where am I? (tag-price localization)
+
+`localize.js` matches the prices in view against `data/aisle10-tags.json` (each shelf's tag prices, left to right):
+screen shelves are grouped by height and kept in order, a skipped map tag costs a little, ".99" is a weak match for
+"3.99", a tag may also be "not on the map", and a straight-line fit of map position vs screen position must agree
+(so spacing matters, not only order). Each way of matching gets a weight; each tracked tag collects those weights
+as votes for which map tag it is, and the votes carry over between frames. Find mode uses the recognised tags
+first (the target's own tag gets the bouncing marker) and only falls back to product photos when no tag is known.
+
+Price reading uses two ways of cutting out the print: a local-mean threshold, and a morphological black-hat
+(closing minus image), which ignores the big brightness step between the grey screen and the white holder —
+that step is what used to swallow the first digit ("3.99" read as ".99").
