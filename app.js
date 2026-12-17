@@ -6,7 +6,8 @@ window.addEventListener('error', (e) => {
   if (m && document.getElementById('start').style.display !== 'none') m.textContent = 'Error: ' + (e.message || 'a file failed to load') + ' — try reloading.';
 });
 
-const PROC_W = 480;            // width the vision runs at (smaller = faster)
+const PROC_W = 720;            // width the tag detector runs at (small e-ink tags need the detail)
+const REC_W = 480;             // width the product recogniser runs at
 const SMOOTH = 0.45;           // 0..1, lower = steadier but laggier arrows
 const KEEP_FRAMES = 8;         // keep a tag this many frames after losing it
 const ARROW_SPEED = 0.6;       // tag-widths per second
@@ -158,7 +159,13 @@ function recognise(gray, now) {
   FIND.lastSent = now;
   const t0 = performance.now();
   let hits = [];
-  try { hits = FIND.rec.find(gray); } catch (e) { console.warn(e); }
+  const small = new cv.Mat(), f = gray.cols / REC_W;
+  try {
+    cv.resize(gray, small, new cv.Size(REC_W, Math.round(gray.rows / f)), 0, 0, cv.INTER_AREA);
+    hits = FIND.rec.find(small);
+    for (const h of hits) h.quad = h.quad.map(([x, y]) => [x * f, y * f]);
+  } catch (e) { console.warn(e); }
+  small.delete();
   onHits({ hits, ms: performance.now() - t0 });
 }
 
@@ -277,60 +284,14 @@ function orderCorners(p) {             // TL, TR, BR, BL
 const centroid = c => [(c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4];
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
-// ---------- tag screen detection ----------
-function detect(gray) {
-  const W = gray.cols, H = gray.rows, minArea = 0.003 * W * H;
-  const blur = new cv.Mat(), edges = new cv.Mat(), contours = new cv.MatVector(), hier = new cv.Mat();
-  const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
-  cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
-  cv.Canny(blur, edges, 30, 100);
-  cv.dilate(edges, edges, kernel);
-  cv.findContours(edges, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-  const found = [], rejected = [];
-  const g = gray.data;
-  const px = (x, y) => {
-    x = Math.round(x); y = Math.round(y);
-    if (x < 0 || y < 0 || x >= W || y >= H) return -1;
-    return g[y * W + x];
-  };
-  for (let i = 0; i < contours.size(); i++) {
-    const c = contours.get(i);
-    const area = cv.contourArea(c);
-    if (area < minArea || area > 0.5 * W * H) { c.delete(); continue; }
-    const approx = new cv.Mat();
-    cv.approxPolyDP(c, approx, 0.02 * cv.arcLength(c, true), true);
-    if (approx.rows === 4 && cv.isContourConvex(approx)) {
-      const d = approx.data32S;
-      const q = orderCorners([[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]]);
-      const top = dist(q[0], q[1]), left = dist(q[0], q[3]), right = dist(q[1], q[2]), bot = dist(q[3], q[2]);
-      const aspect = (top + bot) / (left + right);
-      const tilt = Math.abs(Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0])) * 180 / Math.PI;
-      // a screen touching the frame edge is cut off, so its corners would be wrong
-      const touches = q.some(([x, y]) => x < 3 || y < 3 || x > W - 4 || y > H - 4);
-      let ok = !touches && aspect > 1.3 && aspect < 4 && tilt < 35;
-      if (ok) {
-        // e-ink screen sits inside a white plastic bezel: outside must be brighter than inside
-        const Hm = homography(UNIT, q);
-        const inside = [[.5, .75], [.15, .85], [.85, .85], [.5, .55]].map(([u, v]) => px(...project(Hm, u, v)));
-        const outside = [[-.05, .5], [1.05, .5], [.5, 1.12], [.25, 1.12], [.75, 1.12]].map(([u, v]) => px(...project(Hm, u, v)));
-        const inn = inside.filter(v => v >= 0), out = outside.filter(v => v >= 0);
-        const mi = inn.reduce((a, b) => a + b, 0) / Math.max(1, inn.length);
-        const mo = out.reduce((a, b) => a + b, 0) / Math.max(1, out.length);
-        ok = out.length >= 2 && mo > mi + 12 && mo > 110;
-      }
-      (ok ? found : rejected).push({ q, area });
-    }
-    approx.delete(); c.delete();
-  }
-  blur.delete(); edges.delete(); contours.delete(); hier.delete(); kernel.delete();
-  // the dilated edge gives an inner and outer contour per tag: keep one per spot
-  found.sort((a, b) => b.area - a.area);
-  const out = [];
-  for (const f of found) {
-    const ce = centroid(f.q);
-    if (!out.some(o => dist(centroid(o), ce) < 20)) out.push(f.q);
-  }
-  return { tags: out, rejected: rejected.map(r => r.q) };
+// ---------- tag screen detection (tagdetect.js) ----------
+// The four candidate passes are split over two frames to keep the camera smooth.
+let tagDet = null, passFlip = 0;
+const PASS_SETS = [['edges', 'bright31'], ['edgesLow', 'bright61']];
+function detect(rgba, gray) {
+  if (!tagDet) tagDet = createTagDetector(cv);
+  passFlip ^= 1;
+  return tagDet.detect(rgba, gray, PASS_SETS[passFlip]);
 }
 
 // ---------- tracking: match detections to known tags and smooth ----------
@@ -405,7 +366,7 @@ function loop(now) {
   const img = pctx.getImageData(0, 0, pw, ph);
   const rgba = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
-  const res = detect(gray);
+  const res = detect(rgba, gray);
   recognise(gray, now);
   rgba.delete(); gray.delete();
   update(res.tags);
@@ -440,7 +401,7 @@ function loop(now) {
     const q = tag.c.map(toView);
     const Hm = homography(UNIT, q);
     if (!Hm) continue;
-    const alpha = tag.miss === 0 ? 1 : Math.max(0, 1 - tag.miss / KEEP_FRAMES);
+    const alpha = tag.miss <= 2 ? 1 : Math.max(0, 1 - (tag.miss - 2) / (KEEP_FRAMES - 2));   // passes alternate, so a 1-2 frame gap is normal
     if (FIND.target) {
       if (tag === hereTag) drawTagHere(vctx, q, now);
       else if (g && g.dir) drawArrows(vctx, Hm, t, alpha * (g.here ? 0.3 : 1));
