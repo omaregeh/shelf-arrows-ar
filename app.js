@@ -20,6 +20,7 @@ const pctx = proc.getContext('2d', { willReadFrequently: true });
 const statusEl = document.getElementById('status');
 
 const Q = new URLSearchParams(location.search);
+const USE_PHOTOS = Q.get('photos') === '1';   // product-photo matching: off unless ?photos=1 (tags do the work now)
 let cv = null, running = false, debug = false;
 let dir = 1;
 try { if (localStorage.getItem('arrowDir') === '-1') dir = -1; } catch (e) {}
@@ -77,6 +78,24 @@ document.getElementById('go').onclick = async () => {
     return;
   }
   try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {}
+  document.getElementById('start').style.display = 'none';
+  document.getElementById('bar').style.display = 'flex';
+  running = true;
+  requestAnimationFrame(loop);
+};
+
+// Test mode: run on a video from the phone (or computer) instead of the live camera.
+// The video loops; everything else (tags, prices, Find) works the same.
+document.getElementById('vidfile').onchange = async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  if (!cv) { document.getElementById('loadmsg').textContent = 'Wait for "Ready." then pick the video again.'; e.target.value = ''; return; }
+  cam.srcObject = null;
+  cam.src = URL.createObjectURL(f);
+  cam.loop = true; cam.muted = true; cam.playsInline = true;
+  try { await cam.play(); } catch (err) {
+    document.getElementById('loadmsg').textContent = 'Could not play that video: ' + err.message; return;
+  }
   document.getElementById('start').style.display = 'none';
   document.getElementById('bar').style.display = 'flex';
   running = true;
@@ -149,7 +168,7 @@ function setTarget(it) {
   document.getElementById('left').style.display = it ? 'none' : '';
   document.getElementById('right').style.display = it ? 'none' : '';
   FIND.msgEl.style.display = it ? 'block' : 'none';
-  if (it) { say(`Looking for <b>${it.name}</b><br>Point at the products on the shelf`); loadRefs(); }
+  if (it) { say(`Looking for <b>${it.name}</b><br>Point at the price tags on the shelf`); if (USE_PHOTOS) loadRefs(); }
 }
 function say(html) { if (FIND.msgEl.innerHTML !== html) FIND.msgEl.innerHTML = html; }
 
@@ -230,6 +249,7 @@ function guidance(now) {
     say(`<b>${t.name}</b><br>${line}<small>You're at: ${at}</small>`);
     return { dir: Math.abs(dx) < HERE_X ? 0 : Math.sign(dx), dr };
   }
+  if (!USE_PHOTOS) { say(`Looking for <b>${t.name}</b><br>Point at the price tags on the shelf`); return null; }
   // 2) fall back to recognising product photos
   if (FIND.found && now - FIND.found.t < 1200) {
     say(`<b>${t.name}</b> is right here ✓` + (t.price ? `<br>${t.price}` : ''));
@@ -322,6 +342,24 @@ function project(H, u, v) {
   return [(H[0] * u + H[1] * v + H[2]) / w, (H[3] * u + H[4] * v + H[5]) / w];
 }
 const UNIT = [[0, 0], [1, 0], [1, 1], [0, 1]];
+
+// A tidy rectangle for drawing: arrows reach well outside the tag, so drawing them through the
+// tag's own 4 corners blows up any small corner error into a long slanted "beam".
+// Keep the tag's centre, size and a small tilt (shelves are level), drop the perspective.
+function cleanRect(q) {
+  const d = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const w = (d(q[0], q[1]) + d(q[3], q[2])) / 2, h = (d(q[0], q[3]) + d(q[1], q[2])) / 2;
+  if (w < 4 || h < 2) return null;
+  const sides = [d(q[0], q[1]), d(q[3], q[2]), d(q[0], q[3]), d(q[1], q[2])];
+  if (Math.max(sides[0], sides[1]) > 1.6 * Math.min(sides[0], sides[1]) ||
+      Math.max(sides[2], sides[3]) > 1.8 * Math.min(sides[2], sides[3])) return null;   // badly skewed: skip this frame
+  const a1 = Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]), a2 = Math.atan2(q[2][1] - q[3][1], q[2][0] - q[3][0]);
+  const ang = Math.max(-0.26, Math.min(0.26, (a1 + a2) / 2));          // at most ~15° of tilt
+  const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
+  const ux = [Math.cos(ang) * w / 2, Math.sin(ang) * w / 2], uy = [-Math.sin(ang) * h / 2, Math.cos(ang) * h / 2];
+  return [[cx - ux[0] - uy[0], cy - ux[1] - uy[1]], [cx + ux[0] - uy[0], cy + ux[1] - uy[1]],
+          [cx + ux[0] + uy[0], cy + ux[1] + uy[1]], [cx - ux[0] + uy[0], cy - ux[1] + uy[1]]];
+}
 
 function orderCorners(p) {             // TL, TR, BR, BL
   const s = p.map(q => q[0] + q[1]), d = p.map(q => q[1] - q[0]);
@@ -500,7 +538,7 @@ function loop(now) {
   const rgba = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
   const res = detect(rgba, gray);
-  if (!(LOC.last && now - LOC.last.t < 2000)) recognise(gray, now);   // photos only when the tags can't tell us
+  if (USE_PHOTOS && !(LOC.last && now - LOC.last.t < 2000)) recognise(gray, now);   // photos only if asked for, and only when the tags can't tell us
   rgba.delete(); gray.delete();
   update(res.tags);
   readPrices(now);
@@ -542,14 +580,16 @@ function loop(now) {
       continue;
     }
     const q = tag.c.map(toView);
-    const Hm = homography(UNIT, q);
-    if (!Hm) continue;
+    const rq = cleanRect(q);
+    const Hm = rq && homography(UNIT, rq);
+    // arrows only on boxes that gave a real price; anything else (car dashboards, packaging) stays bare
+    const showArrows = !!Hm && !!tag.price;
     const alpha = tag.miss <= 2 ? 1 : Math.max(0, 1 - (tag.miss - 2) / (KEEP_FRAMES - 2));   // passes alternate, so a 1-2 frame gap is normal
     if (FIND.target) {
-      if (tag === hereTag) drawTagHere(vctx, q, now);
-      else if (g && g.dir) drawArrows(vctx, Hm, t, alpha * (g.here ? 0.3 : 1));
-    } else drawArrows(vctx, Hm, t, alpha);
-    shown++;
+      if (tag === hereTag) drawTagHere(vctx, rq || q, now);
+      else if (showArrows && g && g.dir) drawArrows(vctx, Hm, t, alpha * (g.here ? 0.3 : 1));
+    } else if (showArrows) drawArrows(vctx, Hm, t, alpha);
+    if (showArrows || tag === hereTag) shown++;
     if (debug) {
       vctx.strokeStyle = tag.price ? '#22e36b' : '#ffb000'; vctx.lineWidth = 3; vctx.beginPath();
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();

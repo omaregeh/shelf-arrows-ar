@@ -51,6 +51,7 @@
   <p>Point your phone at an electronic shelf tag. Arrows will appear on the shelf, sliding in the direction you choose.</p>
   <p id="loadmsg">Loading vision engine…</p>
   <button id="go" disabled>Start camera</button>
+  <label id="vidlabel" class="vidbtn">Or test on a video<input id="vidfile" type="file" accept="video/*" hidden></label>
 </div>
 
 <div id="bar">
@@ -60,10 +61,10 @@
   <button id="dbg">Debug</button>
 </div>
 
-<script src="tagdetect.js?v=6"></script>
-<script src="pricereader.js?v=6"></script>
-<script src="localize.js?v=6"></script>
-<script src="recognizer.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="tagdetect.js?v=7"></script>
+<script src="pricereader.js?v=7"></script>
+<script src="localize.js?v=7"></script>
+<script src="recognizer.js?v=7"></script>
+<script src="app.js?v=7"></script>
 <script async src="opencv.js" onload="cvLoaded()" onerror="document.getElementById('loadmsg').textContent='Could not download the vision engine. Check your connection and reload.'"></script>
 </body>
