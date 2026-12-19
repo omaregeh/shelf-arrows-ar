@@ -249,6 +249,12 @@ function guidance(now) {
     say(`<b>${t.name}</b><br>${line}<small>You're at: ${at}</small>`);
     return { dir: Math.abs(dx) < HERE_X ? 0 : Math.sign(dx), dr };
   }
+  const seenPrices = [...new Set(tags.filter(x => x.price && x.miss <= 2).map(x => x.price))];
+  if (seenPrices.length) {
+    const p = seenPrices.map(x => x.includes('/') ? x : '$' + x).join(', ');
+    say(`<b>${t.name}</b><br>I see ${p}, but that's on more than one shelf.<br>Move along slowly so I can see the tags next to it`);
+    return null;
+  }
   if (!USE_PHOTOS) { say(`Looking for <b>${t.name}</b><br>Point at the price tags on the shelf`); return null; }
   // 2) fall back to recognising product photos
   if (FIND.found && now - FIND.found.t < 1200) {
@@ -414,6 +420,13 @@ function readPrices(now) {
     m.delete();
     t.tries = (t.tries || 0) + 1;
     t.wv = w;
+    if (r && t.recheck) {
+      t.recheck = false;
+      if (r.price !== t.price && !t.price.endsWith(r.price)) {          // a different tag took its place
+        if (LOC.loc) LOC.loc.forget(t.id);
+        t.id = ++nextTagId; t.votes = null; t.price = null; t.tries = 0;
+      }
+    }
     if (r) {
       t.votes = t.votes || {};
       // ".99" and "3.99" are the same tag with the first digit cut off: count it for the longer one
@@ -439,7 +452,10 @@ fetch('data/aisle10-tags.json', { cache: 'no-cache' }).then(r => r.json())
 function localize(now) {
   if (!LOC.loc || now - LOC.lastRun < 100) return;
   LOC.lastRun = now;
-  const obs = tags.filter(t => t.price && !t.notTag && t.miss <= 2).map(t => {
+  const live = tags.filter(t => t.price && !t.notTag && t.miss <= 2);
+  const ghosts = tags.filter(t => t.price && isGhost(t) &&
+    !live.some(l => dist(centroid(l.c), centroid(t.c)) < PROC_W * 0.08));
+  const obs = live.concat(ghosts).map(t => {
     const c = centroid(t.c), ys = t.c.map(p => p[1]);
     return { id: t.id, price: t.price, cx: c[0], cy: c[1], h: Math.max(...ys) - Math.min(...ys) };
   });
@@ -461,29 +477,75 @@ function knownTags() {
 }
 
 // ---------- tracking: match detections to known tags and smooth ----------
-function update(dets) {
+// ---------- camera motion (dead reckoning) ----------
+// How far the picture slid since the last frame: a patch of the last frame (shrunk 8x) is looked
+// for in this one. Lets tags that left the screen keep a believable position for a few seconds.
+const MOT = { prev: null, small: null, res: null, S: 8 };
+function cameraMotion(gray) {
+  if (!MOT.small) { MOT.small = new cv.Mat(); MOT.res = new cv.Mat(); }
+  const S = MOT.S, sw = Math.round(gray.cols / S), sh = Math.round(gray.rows / S);
+  cv.resize(gray, MOT.small, new cv.Size(sw, sh), 0, 0, cv.INTER_AREA);
+  let out = [0, 0];
+  if (MOT.prev && MOT.prev.cols === sw && MOT.prev.rows === sh) {
+    const ix = Math.round(sw * 0.2), iy = Math.round(sh * 0.2);
+    const tpl = MOT.prev.roi(new cv.Rect(ix, iy, sw - 2 * ix, sh - 2 * iy));
+    cv.matchTemplate(MOT.small, tpl, MOT.res, cv.TM_CCOEFF_NORMED);
+    const mm = cv.minMaxLoc(MOT.res);
+    tpl.delete();
+    if (mm.maxVal > 0.5) {
+      // sub-pixel: fit a parabola through the peak and its neighbours
+      const R = MOT.res, W2 = R.cols, H2 = R.rows, x = mm.maxLoc.x, y = mm.maxLoc.y, at = (a, b) => R.data32F[b * W2 + a];
+      let fx = 0, fy = 0;
+      if (x > 0 && x < W2 - 1) { const l = at(x - 1, y), c = at(x, y), r = at(x + 1, y), d = l - 2 * c + r; if (d < 0) fx = 0.5 * (l - r) / d; }
+      if (y > 0 && y < H2 - 1) { const u = at(x, y - 1), c = at(x, y), b = at(x, y + 1), d = u - 2 * c + b; if (d < 0) fy = 0.5 * (u - b) / d; }
+      out = [(x + fx - ix) * S, (y + fy - iy) * S];
+    }
+  }
+  if (!MOT.prev) MOT.prev = new cv.Mat();
+  MOT.small.copyTo(MOT.prev);
+  return out;
+}
+
+// A tag we've read and placed stays around as a "ghost" for a while after it leaves the screen,
+// carried along with the camera motion. So a 2/$4 seen just above where a 3.99 went off-screen
+// is still known to be on the shelf above the 3.99.
+const GHOST_MS = Q.get('noghost') ? 0 : 5000;
+const isGhost = t => t.miss > KEEP_FRAMES;
+
+function update(dets, motion, now) {
+  const [mx, my] = motion || [0, 0];
+  for (const t of tags) t.c = t.c.map(([x, y]) => [x + mx, y + my]);   // predict: everything slides with the camera
+  // live tags pick their detections first, ghosts only take what's left and only if it's very close
+  tags.sort((a, b) => isGhost(a) - isGhost(b));
   const used = new Set();
   for (const t of tags) {
-    const ct = centroid(t.c);
-    let best = -1, bd = PROC_W * 0.25;
+    const ct = centroid(t.c), ghost = isGhost(t);
+    let best = -1, bd = PROC_W * (ghost ? 0.06 : 0.25);
     dets.forEach((d, i) => { if (!used.has(i)) { const dd = dist(centroid(d), ct); if (dd < bd) { bd = dd; best = i; } } });
     if (best >= 0) {
       used.add(best);
       const d = dets[best];
-      if (bd > PROC_W * 0.08) {                              // jumped: probably another tag, start over
+      if (!ghost && bd > PROC_W * 0.08) {                    // jumped: probably another tag, start over
         t.votes = null; t.price = null; t.tries = 0; t.notTag = false;
         if (LOC.loc) LOC.loc.forget(t.id); t.id = ++nextTagId;
       }
-      t.c = t.c.map((p, k) => [p[0] + SMOOTH * (d[k][0] - p[0]), p[1] + SMOOTH * (d[k][1] - p[1])]);
+      if (ghost) t.recheck = true;                           // back on screen: its next reading must agree
+      t.c = ghost ? d.map(p => p.slice()) : t.c.map((p, k) => [p[0] + SMOOTH * (d[k][0] - p[0]), p[1] + SMOOTH * (d[k][1] - p[1])]);
       t.raw = d;
-      t.miss = 0; t.age++;
+      t.miss = 0; t.age++; t.seen = now;
     } else t.miss++;
   }
-  tags = tags.filter(t => t.miss <= KEEP_FRAMES);
-  // merge tags that drifted onto the same spot (keep the fresher one)
+  const W = PROC_W, H = proc.height;
+  tags = tags.filter(t => {
+    if (t.miss <= KEEP_FRAMES) return true;
+    if (!t.price || t.notTag || now - (t.seen || 0) > GHOST_MS) return false;       // only read tags become ghosts
+    const [cx, cy] = centroid(t.c);
+    return cx > -1.5 * W && cx < 2.5 * W && cy > -1.5 * H && cy < 2.5 * H;           // drop once far off-screen
+  });
+  // merge live tags that drifted onto the same spot (keep the fresher one); ghosts don't merge
   tags.sort((a, b) => a.miss - b.miss || b.age - a.age);
-  tags = tags.filter((t, i) => !tags.slice(0, i).some(o => dist(centroid(o.c), centroid(t.c)) < PROC_W * 0.12));
-  dets.forEach((d, i) => { if (!used.has(i)) tags.push({ id: ++nextTagId, c: d.map(p => p.slice()), raw: d, miss: 0, age: 1 }); });
+  tags = tags.filter((t, i) => isGhost(t) || !tags.slice(0, i).some(o => !isGhost(o) && dist(centroid(o.c), centroid(t.c)) < PROC_W * 0.12));
+  dets.forEach((d, i) => { if (!used.has(i)) tags.push({ id: ++nextTagId, c: d.map(p => p.slice()), raw: d, miss: 0, age: 1, seen: now }); });
 }
 
 // ---------- drawing ----------
@@ -537,10 +599,11 @@ function loop(now) {
   const img = pctx.getImageData(0, 0, pw, ph);
   const rgba = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+  const motion = cameraMotion(gray);
   const res = detect(rgba, gray);
   if (USE_PHOTOS && !(LOC.last && now - LOC.last.t < 2000)) recognise(gray, now);   // photos only if asked for, and only when the tags can't tell us
   rgba.delete(); gray.delete();
-  update(res.tags);
+  update(res.tags, motion, now);
   readPrices(now);
   localize(now);
 
@@ -571,6 +634,13 @@ function loop(now) {
     }
   }
   for (const tag of tags) {
+    if (isGhost(tag)) {                      // off-screen memory: only shown in debug, as a dashed box
+      if (debug) {
+        const q = tag.c.map(toView); vctx.save(); vctx.setLineDash([6, 6]); vctx.strokeStyle = 'rgba(120,200,255,.9)'; vctx.lineWidth = 2;
+        vctx.beginPath(); q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke(); vctx.restore();
+      }
+      continue;
+    }
     if (tag.age < 2) continue;               // need 2 sightings before showing (fewer false hits)
     if (tag.notTag) {                        // never gave a price even up close: packaging, not a tag
       if (debug) {
@@ -611,7 +681,7 @@ function loop(now) {
       q.forEach((p, i) => i ? vctx.lineTo(...p) : vctx.moveTo(...p)); vctx.closePath(); vctx.stroke();
     }
     const dt = now - lastT; lastT = now; fps = fps * 0.9 + (1000 / Math.max(1, dt)) * 0.1;
-    statusEl.textContent = `find: ${FIND.ready ? FIND.refsLoaded + ' photos, ' + FIND.ms.toFixed(0) + ' ms' : 'loading'}  tags: ${shown} (priced ${tags.filter(t => t.price).length})  candidates: ${res.tags.length}/${res.tags.length + res.rejected.length}  ${fps.toFixed(0)} fps  cam ${vw}×${vh}`;
+    statusEl.textContent = `find: ${FIND.ready ? FIND.refsLoaded + ' photos, ' + FIND.ms.toFixed(0) + ' ms' : 'loading'}  tags: ${shown} (priced ${tags.filter(t => t.price).length})  ghosts: ${tags.filter(isGhost).length}  candidates: ${res.tags.length}/${res.tags.length + res.rejected.length}  ${fps.toFixed(0)} fps  cam ${vw}×${vh}`;
   }
 }
 
